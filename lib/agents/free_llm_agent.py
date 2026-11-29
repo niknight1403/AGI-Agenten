@@ -1,5 +1,6 @@
 """Cost-aware configured provider cascade. Free tiers are finite; offline is a placeholder."""
 import asyncio
+import math
 import json
 import os
 import time
@@ -13,8 +14,14 @@ class FreeLLMAgent(BaseAgent):
     name = "free_llm"
     PROVIDERS = (("ollama", "OLLAMA_BASE_URL"), ("groq", "GROQ_API_KEY"),
                  ("together", "TOGETHER_API_KEY"))
+    MAX_PROMPT_CHARS = 10000
+    MAX_RESPONSE_CHARS = 10000
 
     def __init__(self, cooldown_seconds=30):
+        if (isinstance(cooldown_seconds, bool)
+                or not isinstance(cooldown_seconds, (int, float))
+                or not math.isfinite(cooldown_seconds) or cooldown_seconds <= 0):
+            raise ValueError("cooldown_seconds must be a positive finite number")
         self.cooldown_seconds = cooldown_seconds
         self._unavailable_until = {}
         self._failures = {}
@@ -22,7 +29,8 @@ class FreeLLMAgent(BaseAgent):
     def available_providers(self):
         now = time.monotonic()
         return [name for name, env in self.PROVIDERS
-                if os.getenv(env) and now >= self._unavailable_until.get(name, 0)]
+                if os.getenv(env, "").strip()
+                and now >= self._unavailable_until.get(name, 0)]
 
     @staticmethod
     def _ollama_url():
@@ -64,7 +72,15 @@ class FreeLLMAgent(BaseAgent):
             self.cooldown_seconds * (2 ** min(failures - 1, 5)), 900)
 
     async def process(self, payload):
-        prompt = str(payload.get("prompt", ""))[:10000]
+        if not isinstance(payload, dict):
+            payload = {}
+        raw_prompt = payload.get("prompt", "")
+        if raw_prompt is None:
+            raw_prompt = ""
+        if not isinstance(raw_prompt, str):
+            return {"provider": "offline", "response": "OFFLINE-HYPOTHESE: ",
+                    "fallback": True, "error": "prompt must be a string"}
+        prompt = raw_prompt[:self.MAX_PROMPT_CHARS]
         for provider in self.available_providers():
             try:
                 output = await asyncio.wait_for(asyncio.to_thread(
@@ -72,10 +88,13 @@ class FreeLLMAgent(BaseAgent):
                 if isinstance(output, str) and output.strip():
                     self._failures.pop(provider, None)
                     self._unavailable_until.pop(provider, None)
-                    return {"provider": provider, "response": output, "fallback": False}
+                    return {"provider": provider,
+                            "response": output.strip()[:self.MAX_RESPONSE_CHARS],
+                            "fallback": False}
                 self._mark_failure(provider)
             except (OSError, ValueError, KeyError, IndexError, TypeError,
-                    asyncio.TimeoutError, urllib.error.HTTPError):
+                    asyncio.TimeoutError, urllib.error.HTTPError,
+                    json.JSONDecodeError):
                 self._mark_failure(provider)
         return {"provider": "offline", "response": "OFFLINE-HYPOTHESE: " + prompt[:200],
                 "fallback": True}

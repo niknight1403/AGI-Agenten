@@ -137,3 +137,56 @@ def test_save_rejects_non_finite_json_and_cleans_temp_file(tmp_path):
         engine._save_state()
     assert not path.exists()
     assert not list(tmp_path.glob(".agi-state-*.json"))
+
+
+@pytest.mark.parametrize("cooldown", [0, -1, float("inf"), float("nan"), True])
+def test_provider_rejects_invalid_cooldown(cooldown):
+    with pytest.raises(ValueError, match="cooldown_seconds"):
+        FreeLLMAgent(cooldown_seconds=cooldown)
+
+
+def test_provider_ignores_blank_credentials(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "  ")
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+    monkeypatch.delenv("TOGETHER_API_KEY", raising=False)
+    assert FreeLLMAgent().available_providers() == []
+
+
+def test_provider_invalid_prompt_returns_safe_offline_result(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "fake")
+    agent = FreeLLMAgent()
+    called = []
+    monkeypatch.setattr(agent, "_request", lambda *args: called.append(args))
+    result = asyncio.run(agent.process({"prompt": ["not", "text"]}))
+    assert result == {"provider": "offline", "response": "OFFLINE-HYPOTHESE: ",
+                      "fallback": True, "error": "prompt must be a string"}
+    assert called == []
+
+
+def test_provider_timeout_cools_down_and_fails_over(monkeypatch):
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+    monkeypatch.setenv("GROQ_API_KEY", "fake")
+    monkeypatch.setenv("TOGETHER_API_KEY", "fake")
+    agent = FreeLLMAgent(cooldown_seconds=60)
+    calls = []
+
+    def request(provider, prompt):
+        calls.append(provider)
+        if provider == "groq":
+            raise asyncio.TimeoutError()
+        return "  recovered response  "
+
+    monkeypatch.setattr(agent, "_request", request)
+    result = asyncio.run(agent.process({"prompt": "test"}))
+    assert calls == ["groq", "together"]
+    assert result == {"provider": "together", "response": "recovered response",
+                      "fallback": False}
+    assert agent.available_providers() == ["together"]
+
+
+def test_provider_response_length_is_bounded(monkeypatch):
+    monkeypatch.setenv("GROQ_API_KEY", "fake")
+    agent = FreeLLMAgent()
+    monkeypatch.setattr(agent, "_request", lambda *_: "x" * 20000)
+    result = asyncio.run(agent.process({"prompt": "test"}))
+    assert len(result["response"]) == agent.MAX_RESPONSE_CHARS

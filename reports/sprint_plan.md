@@ -24,3 +24,7 @@ Ergebnis: 41/41 Tests gruen, CLI-Smoke-Test ok.
   beendet den Kindprozess, sobald ein Stream 64 KiB überschreitet; Timeout und
   Cancellation räumen weiter Prozess und Reader auf.
 - Abnahme Sprint 12: 77/77 Tests gruen, einschließlich großer stdout/stderr-Ausgaben.
+- Sprint 13: Zuverlässigkeit – Provider-Kaskade validiert Cooldown und Prompt,
+  ignoriert leere Credentials, begrenzt Provider-Antworten und kühlt fehlgeschlagene
+  Anbieter bei Timeout vor dem Failover ab.
+- Abnahme Sprint 13: 86/86 Tests gruen; Timeout-Failover und Offline-Vertrag getestet.
